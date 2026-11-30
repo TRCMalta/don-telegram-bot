@@ -82,7 +82,9 @@ const ODOO_LOGIN = process.env.ODOO_LOGIN;
 const MS_TENANT_ID = process.env.MS_TENANT_ID;
 const MS_CLIENT_ID = process.env.MS_CLIENT_ID;
 const MS_CLIENT_SECRET = process.env.MS_CLIENT_SECRET;
-const MIKE_EMAIL = process.env.MIKE_EMAIL || "mike@theremarkablecollective.com";
+// No default mailbox: if MIKE_EMAIL is unset, mailbox and calendar tools are off.
+// (Detached from Mike 2026-11-30; never fall back to anyone's mailbox.)
+const MIKE_EMAIL = (process.env.MIKE_EMAIL || "").trim();
 const MIKE_FORM_OF_ADDRESS = process.env.MIKE_FORM_OF_ADDRESS || "Mr Roberts";
 
 // Allowed Telegram user IDs (Mike + Jonathan, comma-separated)
@@ -2125,6 +2127,7 @@ async function handleToolCall(name, input) {
 
       case "check_mike_email": {
         if (!MS_CLIENT_ID) return "Microsoft 365 credentials not configured.";
+        if (!MIKE_EMAIL) return "Mailbox and calendar access is switched off for now (no principal mailbox configured).";
         const count = Math.min(input.count || 10, input.search ? 50 : 25);
         const selectFields = "id,subject,from,receivedDateTime,isRead,bodyPreview";
         let path;
@@ -2160,6 +2163,7 @@ async function handleToolCall(name, input) {
 
       case "check_mike_calendar": {
         if (!MS_CLIENT_ID) return "Microsoft 365 credentials not configured.";
+        if (!MIKE_EMAIL) return "Mailbox and calendar access is switched off for now (no principal mailbox configured).";
         const daysAhead = Math.min(input.days_ahead || 1, 14);
         let startDate = new Date();
         if (input.date) startDate = new Date(input.date + "T00:00:00");
@@ -2201,6 +2205,7 @@ async function handleToolCall(name, input) {
 
       case "send_mike_email": {
         if (!MS_CLIENT_ID) return "Microsoft 365 credentials not configured.";
+        if (!MIKE_EMAIL) return "Mailbox and calendar access is switched off for now (no principal mailbox configured).";
         const { to, cc, subject, body, importance } = input;
         if (!to || !to.length || !subject || !body) return "Missing required fields: to, subject, body";
         const message = {
@@ -2220,6 +2225,7 @@ async function handleToolCall(name, input) {
 
       case "create_mike_calendar_event": {
         if (!MS_CLIENT_ID) return "Microsoft 365 credentials not configured.";
+        if (!MIKE_EMAIL) return "Mailbox and calendar access is switched off for now (no principal mailbox configured).";
         const { subject, start, end, attendees, location, body, isOnlineMeeting } = input;
         if (!subject || !start || !end) return "Missing required fields: subject, start, end";
         const event = {
@@ -2774,7 +2780,18 @@ app.get("/webhook-info", async (_req, res) => {
   }
 });
 
-app.get("/memory", async (_req, res) => {
+function requireAdmin(req, res) {
+  const ADMIN_TOKEN = process.env.ADMIN_TOKEN;
+  const provided = req.headers["x-admin-token"] || req.query.token;
+  if (!ADMIN_TOKEN || provided !== ADMIN_TOKEN) {
+    res.status(401).json({ ok: false, error: "Unauthorised" });
+    return false;
+  }
+  return true;
+}
+
+app.get("/memory", async (req, res) => {
+  if (!requireAdmin(req, res)) return;
   try {
     const mem = await loadMemory();
     res.json({ storage: MEMORY_FILE, memory: mem });
@@ -2794,7 +2811,8 @@ app.delete("/memory", async (req, res) => {
   res.json({ ok: true, message: "Memory wiped." });
 });
 
-app.get("/debug", async (_req, res) => {
+app.get("/debug", async (req, res) => {
+  if (!requireAdmin(req, res)) return;
   const results = { odoo: null, msgraph: null };
   try {
     const uid = await odooGetUid();
@@ -2813,6 +2831,7 @@ app.get("/debug", async (_req, res) => {
     const token = await msGraphAuth();
     results.msgraph = { status: "auth_ok", token_preview: token.substring(0, 12) + "..." };
     try {
+      if (!MIKE_EMAIL) throw new Error("no principal mailbox configured");
       const me = await msGraphGet(`/users/${MIKE_EMAIL}?$select=displayName,mail,userPrincipalName`);
       results.msgraph.mike = { displayName: me.displayName, mail: me.mail, upn: me.userPrincipalName };
     } catch (e) {
